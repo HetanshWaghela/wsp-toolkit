@@ -311,6 +311,15 @@ def residual_covariance_matrix(
         cov = gram if cov is None else (cov + gram)
     if cov is None:
         raise ValueError("Provide embed_weight or at least one writer weight matrix")
+    return scale_residual_covariance(cov, norm_weight, zero_centered_norm=zero_centered_norm)
+
+
+def scale_residual_covariance(
+    cov: np.ndarray,
+    norm_weight: np.ndarray | None = None,
+    zero_centered_norm: bool = False,
+) -> np.ndarray:
+    """Normalize a residual covariance to unit mean diagonal (RMSNorm) and apply the norm gain ``D cov D``."""
     cov = 0.5 * (cov + cov.T)
     mean_d = float(np.trace(cov)) / max(cov.shape[0], 1)
     if mean_d > 1e-18:

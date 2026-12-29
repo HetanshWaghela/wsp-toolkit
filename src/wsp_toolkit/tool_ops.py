@@ -26,7 +26,7 @@ from .hardware_ops import (
     crown_dead_neurons,
     ibp_dead_neurons,
     residual_channel_rms,
-    residual_covariance_matrix,
+    scale_residual_covariance,
     swiglu_block4_covariance,
 )
 from .io_ops import (
@@ -650,6 +650,48 @@ def tool_migrate_outliers(
     }
 
 
+_WRITER_RE = re.compile(r"layers\.(\d+)\.(self_attn\.o_proj|linear_attn\.out_proj|mlp\.down_proj)\.weight$")
+_READER_RE = re.compile(
+    r"layers\.(\d+)\.(?:mlp\.(gate_proj|up_proj|down_proj)"
+    r"|self_attn\.(q_proj|k_proj|v_proj)|linear_attn\.(in_proj\w*))\.weight$"
+)
+
+
+def _residual_covariances(
+    weights_path: str,
+    names: Sequence[str],
+    sites: set[tuple[int, int]],
+) -> dict[tuple[int, int], np.ndarray]:
+    """Weight-derived residual covariance ``E^T E / V + sum_i W_i W_i^T`` seen by each reader site.
+
+    A site is ``(layer, 0)`` for the attention input and ``(layer, 1)`` for the MLP input of a layer. Attention output of
+    layer ``l`` writes at ``(l, 0)`` and its ``down_proj`` at ``(l, 1)``; a reader sees every writer that comes before it.
+    One ordered pass over the writers serves all sites. Empty if the checkpoint has no ``embed_tokens.weight``.
+    """
+    emb_names = sorted((n for n in names if n.endswith("embed_tokens.weight")), key=len)
+    if not emb_names or not sites:
+        return {}
+    emb = load_weight_tensors(weights_path, [emb_names[0]])[emb_names[0]].astype(np.float64)
+    acc = (emb.T @ emb) / max(len(emb), 1)
+    del emb
+    writers = sorted(
+        ((int(mt.group(1)), int(mt.group(2) == "mlp.down_proj")), n) for n in names for mt in [_WRITER_RE.search(n)] if mt
+    )
+    out: dict[tuple[int, int], np.ndarray] = {}
+    pending = sorted(sites)
+    for key, name in writers:
+        while pending and pending[0] <= key:
+            out[pending.pop(0)] = acc.copy()
+        if not pending:
+            break
+        w = load_weight_tensors(weights_path, [name])[name].astype(np.float64)
+        if w.shape[0] == acc.shape[0]:
+            acc += w @ w.T
+    for site in pending:
+        out[site] = acc.copy()
+    return out
+
+
 def tool_obs_prune(
     weights_path: str,
     params: Sequence[str],
@@ -657,35 +699,46 @@ def tool_obs_prune(
     ridge_frac: float = 1e-4,
     zero_centered_norm: bool = True,
 ) -> dict[str, Any]:
-    """Data-free analytical covariance + bit-exact block-4 OBS 2:4 pruning."""
-    idx = list_weight_shapes(weights_path, limit=10_000)
-    names = [t["name"] for t in idx["tensors"]]
-    emb_cands = [n for n in names if n.endswith("embed_tokens.weight")]
-    emb = load_weight_tensors(weights_path, [sorted(emb_cands, key=len)[0]])[sorted(emb_cands, key=len)[0]] if emb_cands else None
+    """Data-free analytical covariance + bit-exact block-4 OBS 2:4 pruning.
+
+    The input covariance of an MLP or attention input projection comes from the embedding and every earlier layer that
+    writes into the residual stream, scaled by the norm in front of the target. ``covariance`` in each result says what was
+    used; ``"identity"`` means no covariance could be derived and the result is plain magnitude pruning.
+    """
+    dom_pfx = dominant_layer_prefix(weights_path)
+    names = [t["name"] for t in list_weight_shapes(weights_path, limit=20_000)["tensors"]]
+    backbone = [n for n in names if not dom_pfx or n.startswith(dom_pfx)]
+    readers = {p: mt for p in params for mt in [_READER_RE.search(p)] if mt and p in backbone}
+    sites = {p: (int(mt.group(1)), int(mt.group(2) is not None)) for p, mt in readers.items()}
+    residual = _residual_covariances(weights_path, backbone, set(sites.values()))
 
     deltas: dict[str, np.ndarray] = {}
     summary: list[dict[str, Any]] = []
     for pname in params:
         w = load_weight_tensors(weights_path, [pname])[pname]
-        mt = re.search(r"layers\.(\d+)\.mlp\.(gate_proj|up_proj|down_proj)\.weight$", pname)
-        if mt and emb is not None:
-            lay = int(mt.group(1))
-            proj = mt.group(2)
-            keys = resolve_swiglu_layer_keys(weights_path, lay)
-            norm_w = load_weight_tensors(weights_path, [keys["norm"]])[keys["norm"]] if "norm" in keys else None
-            h_res = residual_covariance_matrix(emb, [], norm_weight=norm_w, zero_centered_norm=zero_centered_norm)
-            if proj == "down_proj" and "gate" in keys and "up" in keys:
-                gw = load_weight_tensors(weights_path, [keys["gate"], keys["up"]])
-                h_cov = swiglu_block4_covariance(gw[keys["gate"]], gw[keys["up"]], h_res)
-            else:
-                h_cov = h_res
-        else:
-            h_cov = np.ones(w.shape[1], dtype=np.float64)
+        h_cov: np.ndarray = np.ones(w.shape[1], dtype=np.float64)
+        source = "identity"
+        cov = residual.get(sites[pname]) if pname in sites else None
+        if cov is not None:
+            layer, is_mlp = sites[pname]
+            norm = pname[: readers[pname].start()] + f"layers.{layer}." + (
+                "post_attention_layernorm.weight" if is_mlp else "input_layernorm.weight"
+            )
+            norm_w = load_weight_tensors(weights_path, [norm])[norm] if norm in names else None
+            h_res = scale_residual_covariance(cov, norm_w, zero_centered_norm=zero_centered_norm)
+            if readers[pname].group(2) == "down_proj":
+                gate, up = pname.replace("down_proj", "gate_proj"), pname.replace("down_proj", "up_proj")
+                if gate in names and up in names:
+                    gw = load_weight_tensors(weights_path, [gate, up])
+                    h_cov, source = swiglu_block4_covariance(gw[gate], gw[up], h_res), "residual_through_swiglu"
+            elif h_res.shape[0] == w.shape[1]:
+                h_cov, source = h_res, "residual"
         res = block_2_4_obs_prune(w, h_cov, ridge_frac=float(ridge_frac))
         deltas[pname] = res["delta_w"]
         summary.append({
             "param": pname,
             "shape": list(w.shape),
+            "covariance": source,
             "quad_loss": round(float(res["quad_loss"]), 6),
         })
     saved = save_delta_npz(out_path, deltas)
