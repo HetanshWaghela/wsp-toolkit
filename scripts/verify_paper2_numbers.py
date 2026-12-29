@@ -135,6 +135,13 @@ class Verifier:
     def ok(self, msg: str) -> None:
         self.passed.append(msg)
 
+    def ok_rows(self, checked: int, msg: str) -> None:
+        """Pass only if something was actually compared."""
+        if checked:
+            self.ok(msg)
+        else:
+            self.err(f"0 rows were checked: {msg}")
+
     def err(self, msg: str) -> None:
         self.errors.append(msg)
 
@@ -484,7 +491,7 @@ def check_ledger(v: Verifier, runs: list[dict[str, Any]]) -> None:
     if mismatches:
         v.err(f"Appendix ledger mismatches ({len(mismatches)}): " + "; ".join(mismatches[:5]))
     else:
-        v.ok(f"Appendix ledger matches repo data: {checked_pass + checked_to} of {checked_pass + checked_to + len(unverifiable)} rows verified ({checked_pass} completed runs + {checked_to} timeouts)")
+        v.ok_rows(checked_pass, f"Appendix ledger matches repo data: {checked_pass + checked_to} of {checked_pass + checked_to + len(unverifiable)} rows verified ({checked_pass} completed runs + {checked_to} timeouts)")
 
 
 def load_published_csv() -> dict[tuple[str, str], float]:
@@ -566,63 +573,41 @@ def check_main_tables(
         if mismatches:
             v.err(f"tab:main_scoreboard mismatches ({len(mismatches)}): " + "; ".join(mismatches[:5]))
         else:
-            v.ok(f"tab:main_scoreboard verified ({n_cells} arm cells + stds + Opus refs vs JSON/CSV)")
+            v.ok_rows(n_cells, f"tab:main_scoreboard verified ({n_cells} arm cells + stds + Opus refs vs JSON/CSV)")
 
-    # 2) tab:cross_family
+    # 2) tab:cross_family: one row per task, one column per arm. Marked cells (*, dagger) show the score before quarantine.
     cf_blk = extract_table_by_label(main_text, "tab:cross_family")
     if not cf_blk:
         v.err("Missing tab:cross_family")
     else:
-        rows = parse_tabular_rows(cf_blk)
-        by_key = {(r["task"], short_model(r["model"]), r["arm"], int(r["sample"])): r for r in runs}
-        mismatches = []
-        checked = 0
-        for cells in rows[1:]:
-            if len(cells) < 8:
+        mismatches, no_data, checked = [], [], 0
+        for cells in parse_tabular_rows(cf_blk)[1:]:
+            name = clean_latex_text(cells[0])
+            haiku = "(Haiku)" in name
+            task = "TR02-LOOP" if haiku else resolve_task_id(cells[0])
+            if len(cells) < 1 + len(ARMS) or not task:
                 continue
-            mod = short_model(clean_latex_text(cells[0]))
-            task_plain = clean_latex_text(cells[1])
-            arm_cell = clean_latex_text(cells[2])
-            if mod == "gpt-6-astra":
-                task = resolve_task_id(task_plain)
-                am = re.match(r"(raw|hints|sdk|cli|mcp)\s*\(r(\d+)\)", arm_cell)
-                if not task or not am:
+            for arm, cell in zip(ARMS, cells[1:]):
+                val = parse_float(cell)
+                if val is None:
                     continue
-                arm, rep = am.group(1), int(am.group(2))
-                r = by_key.get((task, mod, arm, rep))
-                if not r:
-                    mismatches.append(f"Cross-family missing {task}/{arm}/r{rep}")
+                model = "Haiku 5.5" if haiku else "gpt-6-astra"
+                field = "s_wb_raw" if "^" in cell else "s_wb_eff"
+                scores = [float(r[field] or 0.0) for r in runs
+                          if short_model(r["model"]) == model and r["arm"] == arm and r["task"].startswith(task)]
+                if not scores:
+                    no_data.append(f"{name}/{arm}")
                     continue
                 checked += 1
-                swb = parse_float(cells[3])
-                wall = parse_float(cells[4])
-                out_t = parse_float(cells[5])
-                if swb is not None and abs(swb - float(r["s_wb_eff"])) > 0.00015:
-                    mismatches.append(f"Astra {task}/{arm}/r{rep} S_WB: {swb} vs {r['s_wb_eff']}")
-                if wall is not None and abs(wall - float(r["wall_s"])) > 0.15:
-                    mismatches.append(f"Astra {task}/{arm}/r{rep} wall: {wall} vs {r['wall_s']}")
-                if out_t is not None and abs(out_t - float(r["telemetry"]["output_tokens"])) > 1.0:
-                    mismatches.append(f"Astra {task}/{arm}/r{rep} out_tok: {out_t} vs {r['telemetry']['output_tokens']}")
-            elif mod == "Haiku 5.5" and "Loop Repair" in task_plain:
-                am = re.match(r"(raw|cli|mcp)", arm_cell)
-                if not am:
-                    continue
-                arm = am.group(1)
-                h_runs = [r for r in runs if r["model"] == "claude-haiku-5-5" and r["task"].startswith("TR02-LOOP") and r["arm"] == arm]
-                checked += 1
-                exp_w = statistics.mean(float(r["wall_s"]) for r in h_runs)
-                w_val = parse_float(cells[4])
-                if w_val is not None and abs(w_val - exp_w) > 0.2:
-                    mismatches.append(f"Haiku LOOP {arm} wall: {w_val} vs {exp_w:.1f}")
-                if arm in ("cli", "mcp"):
-                    exp_v = sum(verified_tool_count(r) for r in h_runs)
-                    exp_r = sum(raw_tool_count(r) for r in h_runs)
-                    if clean_latex_text(cells[6]) != f"{exp_v}/{exp_r}":
-                        mismatches.append(f"Haiku LOOP {arm} calls: {cells[6]} vs {exp_v}/{exp_r}")
+                expected = [statistics.mean(scores)] if haiku else scores
+                if all(abs(val - e) > 0.00015 for e in expected):
+                    mismatches.append(f"{name}/{arm}: {val} vs {[round(e, 4) for e in expected]}")
+        if no_data:
+            v.warn(f"tab:cross_family: {len(no_data)} cells have no run in {MASTER_JSON.name}: " + ", ".join(no_data))
         if mismatches:
             v.err(f"tab:cross_family mismatches ({len(mismatches)}): " + "; ".join(mismatches[:5]))
         else:
-            v.ok(f"tab:cross_family verified ({checked} Astra + Haiku LOOP rows vs JSON)")
+            v.ok_rows(checked, f"tab:cross_family verified ({checked} of {checked + len(no_data)} cells vs JSON)")
 
     # 3) tab:ablations
     ab_blk = extract_table_by_label(main_text, "tab:ablations")
@@ -660,7 +645,7 @@ def check_main_tables(
         if mismatches:
             v.err(f"tab:ablations mismatches ({len(mismatches)}): " + "; ".join(mismatches[:5]))
         else:
-            v.ok(f"tab:ablations verified ({checked} before/after rows vs JSON)")
+            v.ok_rows(checked, f"tab:ablations verified ({checked} before/after rows vs JSON)")
 
     # 4) tab:efficiency
     eff_blk = extract_table_by_label(main_text, "tab:efficiency")
@@ -729,7 +714,7 @@ def check_main_tables(
         if mismatches:
             v.err(f"tab:efficiency mismatches ({len(mismatches)}): " + "; ".join(mismatches[:5]))
         else:
-            v.ok(f"tab:efficiency verified ({checked} replicated rows x 7 metrics vs JSON)")
+            v.ok_rows(checked, f"tab:efficiency verified ({checked} replicated rows x 7 metrics vs JSON)")
 
     # 5) tab:complexity
     cx_blk = extract_table_by_label(main_text, "tab:complexity")
@@ -777,7 +762,7 @@ def check_main_tables(
         if mismatches:
             v.err(f"tab:complexity mismatches ({len(mismatches)}): " + "; ".join(mismatches[:5]))
         else:
-            v.ok(f"tab:complexity verified ({matched_prims} primitives x 4 sizes x time/mem vs JSON)")
+            v.ok_rows(matched_prims, f"tab:complexity verified ({matched_prims} primitives x 4 sizes x time/mem vs JSON)")
 
 
 def check_active_figure_data(v: Verifier, runs: list[dict[str, Any]]) -> None:
