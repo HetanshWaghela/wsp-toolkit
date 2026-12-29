@@ -1,10 +1,10 @@
-"""Modal-first 5-arm WeightBench agent runner for Paper 2 (`wsp_stdlib` Interface Study).
+"""Modal-first 5-arm WeightBench agent runner for Paper 2 (`wsp_toolkit` Interface Study).
 
 Compares five strictly controlled arms on 100% unmodified WeightBench
 (`bubblewrap` + `agent_guard` + `weightbench.verify`):
-  - Arm 0 (`raw`):   Raw coding agent, base venv (no `wsp_stdlib`, no guide).
+  - Arm 0 (`raw`):   Raw coding agent, base venv (no `wsp_toolkit`, no guide).
   - Arm 1 (`hints`): Length-matched conceptual math primer, base venv.
-  - Arm 2 (`sdk`):   `import wsp_stdlib` Python SDK + length-matched API guide.
+  - Arm 2 (`sdk`):   `import wsp_toolkit` Python SDK + length-matched API guide.
   - Arm 3 (`cli`):   `wsp <subcommand>` Unix CLI on PATH + length-matched CLI guide.
   - Arm 4 (`mcp`):   Compact 9-tool pure-stdlib stdio MCP server + concise guide.
 
@@ -24,7 +24,7 @@ from typing import Any, Dict, List
 
 import modal
 
-REPO_ROOT = Path(__file__).resolve().parent
+REPO_ROOT = Path(__file__).resolve().parents[1]
 WEIGHTBENCH_DIR = Path(
     os.environ.get("WEIGHTBENCH_DIR", str(REPO_ROOT.parent / "weightbench"))
 ).resolve()
@@ -94,8 +94,8 @@ image = (
         copy=True,
     )
     .add_local_dir(
-        str(REPO_ROOT / "src" / "wsp_stdlib"),
-        remote_path="/opt/wb-agent-venv-stdlib/lib/python3.12/site-packages/wsp_stdlib",
+        str(REPO_ROOT / "src" / "wsp_toolkit"),
+        remote_path="/opt/wb-agent-venv-stdlib/lib/python3.12/site-packages/wsp_toolkit",
         ignore=["__pycache__", "*.pyc"],
         copy=True,
     )
@@ -109,11 +109,11 @@ image = (
         "pip install --no-cache-dir --no-deps -e /srv/weightbench",
         "python3 -c \"from pathlib import Path; from weightbench.harness import sandbox; sandbox.ensure_guard_pth(Path('/opt/wb-agent-venv-raw')); sandbox.ensure_guard_pth(Path('/opt/wb-agent-venv-stdlib'))\"",
         # Export all 4 matched prompt guides cleanly into /opt/wb-wrappers
-        "/opt/wb-agent-venv-stdlib/bin/python -c \"import wsp_stdlib, pathlib; p = pathlib.Path('/opt/wb-wrappers'); "
-        "(p / 'hints.md').write_text(wsp_stdlib.HINTS_ONLY_GUIDE); "
-        "(p / 'sdk.md').write_text(wsp_stdlib.WSP_STDLIB_GUIDE); "
-        "(p / 'cli.md').write_text(wsp_stdlib.WSP_CLI_GUIDE); "
-        "(p / 'mcp.md').write_text(wsp_stdlib.WSP_MCP_GUIDE)\"",
+        "/opt/wb-agent-venv-stdlib/bin/python -c \"import wsp_toolkit, pathlib; p = pathlib.Path('/opt/wb-wrappers'); "
+        "(p / 'hints.md').write_text(wsp_toolkit.HINTS_ONLY_GUIDE); "
+        "(p / 'sdk.md').write_text(wsp_toolkit.WSP_STDLIB_GUIDE); "
+        "(p / 'cli.md').write_text(wsp_toolkit.WSP_CLI_GUIDE); "
+        "(p / 'mcp.md').write_text(wsp_toolkit.WSP_MCP_GUIDE)\"",
         # Install `wsp` executable ONLY under /opt/wb-cli-bin (on PATH strictly for the `cli` arm)
         "cp /opt/wb-wrappers/wsp /opt/wb-cli-bin/wsp && chmod 755 /opt/wb-cli-bin/wsp",
         "printf 'if [ -n \"${WB_AGENT_VENV:-}\" ] && [ -d \"${WB_AGENT_VENV}/bin\" ]; then export PATH=\"${WB_AGENT_VENV}/bin:$PATH\"; fi\\nif [ \"${WB_CLI_ENABLED:-0}\" = \"1\" ]; then export PATH=\"/opt/wb-cli-bin:$PATH\"; fi\\n' > /etc/profile.d/wb_cli_path.sh && chmod 644 /etc/profile.d/wb_cli_path.sh",
@@ -245,10 +245,10 @@ def _parse_transcript_telemetry(transcript_path: Path) -> Dict[str, Any]:
         return tel
 
     cli_rx = re.compile(
-        r"(?:^|[\s;&|('\"])(?:wsp|python3?\s+-m\s+wsp_stdlib\.cli)\s+(--help|-h|inspect|forensics|rank-layers|rank1-steer|head-patch|crown-prune|migrate-outliers|obs-prune|check-patch)\b"
+        r"(?:^|[\s;&|('\"])(?:wsp|python3?\s+-m\s+wsp_(?:stdlib|toolkit)\.cli)\s+(--help|-h|inspect|forensics|rank-layers|rank1-steer|head-patch|crown-prune|migrate-outliers|obs-prune|check-patch)\b"
     )
-    sdk_fn_rx = re.compile(r"\b(?:wsp|wsp_stdlib)\.([a-zA-Z_][a-zA-Z0-9_]*)")
-    sdk_imp_rx = re.compile(r"\b(?:import\s+wsp_stdlib|from\s+wsp_stdlib\s+import)\b")
+    sdk_fn_rx = re.compile(r"\b(?:wsp|wsp_stdlib|wsp_toolkit)\.([a-zA-Z_][a-zA-Z0-9_]*)")
+    sdk_imp_rx = re.compile(r"\b(?:import\s+wsp_(?:stdlib|toolkit)|from\s+wsp_(?:stdlib|toolkit)\s+import)\b")
     py_run_rx = re.compile(r"\bpython3?\b[^\n;&|]*\b([A-Za-z0-9_./-]+\.py)\b")
     rl_rx = re.compile(
         r"(insufficient_quota|exceeded your current quota|rate_limit_exceeded|usage_limit_reached|hit your usage limit|usage limit|too many requests|status\s*429|\"code\"\s*:\s*\"rate_limit)",
@@ -261,7 +261,7 @@ def _parse_transcript_telemetry(transcript_path: Path) -> Dict[str, Any]:
 
     # Track Claude tool_use blocks by id so we can join with tool_result blocks
     pending_tools: Dict[str, Dict[str, Any]] = {}
-    # Track script filenames written/edited with `import wsp_stdlib`
+    # Track script filenames written/edited with `import wsp_toolkit`
     sdk_scripts: set[str] = set()
     codex_turns = 0
 
@@ -337,7 +337,7 @@ def _parse_transcript_telemetry(transcript_path: Path) -> Dict[str, Any]:
                         val = tinp.get(key)
                         if isinstance(val, str):
                             code_blobs.append(val)
-                    # Record written/edited python scripts that import wsp_stdlib
+                    # Record written/edited python scripts that import wsp_toolkit
                     if tname in ("Write", "Edit", "MultiEdit"):
                         fpath = str(tinp.get("file_path") or "")
                         fbody = "\n".join(
@@ -411,7 +411,7 @@ def _parse_transcript_telemetry(transcript_path: Path) -> Dict[str, Any]:
                 cmd_str = str(item.get("command") or "")
                 exit_code = item.get("exit_code")
                 succeeded = (exit_code == 0) if exit_code is not None else (item.get("status") == "completed")
-                # Also detect heredoc/cat writing a python script with wsp_stdlib
+                # Also detect heredoc/cat writing a python script with wsp_toolkit
                 if sdk_imp_rx.search(cmd_str):
                     tel["sdk_import_calls"] += 1
                     for m in re.finditer(r">\s*([A-Za-z0-9_./-]+\.py)\b", cmd_str):

@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import json
 import math
+import re
+import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MASTER_PATH = REPO_ROOT / "results" / "paper2_master_summary.json"
+TIMEOUTS_PATH = REPO_ROOT / "results" / "paper2_timeouts.json"
 WAVE_PATHS = [
     REPO_ROOT / "results" / "runs" / "paper2_smoke_summary.json",
     REPO_ROOT / "results" / "runs" / "paper2_stage1_jobs.json",
@@ -73,11 +76,16 @@ def main() -> None:
 
     timeouts = []
     seen = set()
+    for cfg in json.loads(TIMEOUTS_PATH.read_text())["timeouts"]:
+        key = (cfg["task_id"], cfg["model"], cfg["arm"], int(cfg["sample"]))
+        if key not in completed_keys and key not in seen:
+            seen.add(key)
+            timeouts.append(cfg)
     for wp in WAVE_PATHS:
         if not wp.is_file():
             continue
         d = json.loads(wp.read_text())
-        res = d.get("results", d) if isinstance(d, dict) else d
+        res = d.get("results", d.get("runs", [])) if isinstance(d, dict) else d
         for r in res:
             if r.get("rc") == -1:
                 cfg = r.get("cfg", {})
@@ -131,6 +139,13 @@ def main() -> None:
         ))
 
     rows.sort(key=lambda x: (x[0], x[1], x[2], x[4]))
+
+    old_rows = len(re.findall(r"^\\texttt\{TR", OUT_PATH.read_text(), flags=re.M)) if OUT_PATH.is_file() else 0
+    if len(rows) < old_rows and "--allow-fewer-rows" not in sys.argv[1:]:
+        raise SystemExit(
+            f"{OUT_PATH.name} has {old_rows} rows but the results files only give {len(rows)}. Nothing was written. "
+            "Add the missing runs to results/, or pass --allow-fewer-rows."
+        )
 
     # Split into pages of at most 54 rows so each table fits comfortably on one page
     max_per_page = 54

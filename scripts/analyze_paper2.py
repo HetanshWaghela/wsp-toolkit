@@ -1,4 +1,4 @@
-"""Comprehensive analysis & verification script for Paper 2 (`wsp_stdlib` 5-Arm Interface Study)."""
+"""Comprehensive analysis & verification script for Paper 2 (`wsp_toolkit` 5-Arm Interface Study)."""
 from __future__ import annotations
 
 import json
@@ -9,6 +9,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MASTER_PATH = REPO_ROOT / "results" / "paper2_master_summary.json"
+# The files in results/runs list the planned jobs, not their outcome, so the timed-out attempts have their own file.
+TIMEOUTS_PATH = REPO_ROOT / "results" / "paper2_timeouts.json"
 WAVE_PATHS = [
     REPO_ROOT / "results" / "runs" / "paper2_smoke_summary.json",
     REPO_ROOT / "results" / "runs" / "paper2_stage1_jobs.json",
@@ -42,6 +44,11 @@ def load_data() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
 
     timeouts: list[dict[str, Any]] = []
     seen_to: set[tuple] = set()
+    for cfg in json.loads(TIMEOUTS_PATH.read_text())["timeouts"]:
+        key = (cfg["task_id"], cfg["model"], cfg["arm"], int(cfg["sample"]))
+        if key not in completed_keys and key not in seen_to:
+            seen_to.add(key)
+            timeouts.append({"task": key[0], "model": key[1], "arm": key[2], "sample": key[3], "wave": TIMEOUTS_PATH.name})
     for wp in WAVE_PATHS:
         if not wp.is_file():
             continue

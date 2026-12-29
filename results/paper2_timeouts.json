@@ -1,0 +1,77 @@
+{
+ "source": "timeout rows of paper/appendix_ledger_table.tex",
+ "timeouts": [
+  {
+   "task_id": "TR02-LOOP-002",
+   "model": "claude-sonnet-5-5",
+   "arm": "cli",
+   "sample": 0
+  },
+  {
+   "task_id": "TR02-LOOP-003",
+   "model": "claude-sonnet-5-5",
+   "arm": "hints",
+   "sample": 1
+  },
+  {
+   "task_id": "TR02-LOOP-003",
+   "model": "gpt-6-astra",
+   "arm": "raw",
+   "sample": 0
+  },
+  {
+   "task_id": "TR02-LOOP-003",
+   "model": "gpt-6-astra",
+   "arm": "cli",
+   "sample": 0
+  },
+  {
+   "task_id": "TR02-LOOP-004",
+   "model": "claude-sonnet-5-5",
+   "arm": "cli",
+   "sample": 1
+  },
+  {
+   "task_id": "TR04-GRAFT-001",
+   "model": "claude-sonnet-5-5",
+   "arm": "raw",
+   "sample": 0
+  },
+  {
+   "task_id": "TR05-DEAD-002",
+   "model": "claude-haiku-5-5",
+   "arm": "raw",
+   "sample": 0
+  },
+  {
+   "task_id": "TR05-DEAD-002",
+   "model": "claude-haiku-5-5",
+   "arm": "raw",
+   "sample": 1
+  },
+  {
+   "task_id": "TR05-DEAD-002",
+   "model": "claude-haiku-5-5",
+   "arm": "raw",
+   "sample": 2
+  },
+  {
+   "task_id": "TR05-DEAD-002",
+   "model": "claude-haiku-5-5",
+   "arm": "hints",
+   "sample": 1
+  },
+  {
+   "task_id": "TR05-DEAD-002",
+   "model": "claude-haiku-5-5",
+   "arm": "hints",
+   "sample": 2
+  },
+  {
+   "task_id": "TR05-SPARSE-004",
+   "model": "claude-sonnet-5-5",
+   "arm": "sdk",
+   "sample": 0
+  }
+ ]
+}
