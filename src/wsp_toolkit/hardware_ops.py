@@ -79,7 +79,10 @@ def _backsub_upper_bound(
     for m in range(layer_idx - 1, -1, -1):
         z_lo, z_hi = pre_bounds[m]
         # Exact triangle relaxation slopes/intercepts for ReLU on [z_lo, z_hi]
-        width = np.maximum(z_hi - z_lo, 1e-12)
+        # Only unstable units (z_lo < 0 < z_hi) divide by the width, and theirs is always positive. Flooring it
+        # would shrink the slope for tiny-scale units and turn the upper bound into a wrong certificate.
+        unstable = (z_lo < 0.0) & (z_hi > 0.0)
+        width = np.where(unstable, z_hi - z_lo, 1.0)
         lam = np.where(z_hi <= 0.0, 0.0, np.where(z_lo >= 0.0, 1.0, z_hi / width))
         # Upper envelope: ReLU(z) <= lam * z + mu_u
         mu_u = np.where((z_lo < 0.0) & (z_hi > 0.0), -lam * z_lo, 0.0)
@@ -111,6 +114,36 @@ def _backsub_upper_bound(
     u_bound = float(np.dot(np.maximum(a_hi, 0.0), input_high) + np.dot(np.minimum(a_hi, 0.0), input_low) + c_hi)
     l_bound = float(np.dot(np.maximum(a_lo, 0.0), input_low) + np.dot(np.minimum(a_lo, 0.0), input_high) + c_lo)
     return l_bound, u_bound
+
+
+def _dual_upper_bound(
+    c: np.ndarray,
+    a_ub: np.ndarray | None,
+    b_ub: np.ndarray | None,
+    a_eq: np.ndarray | None,
+    b_eq: np.ndarray | None,
+    bounds_var: Sequence[tuple[float, float]],
+    res: Any,
+) -> float:
+    """Upper bound on ``max c.x`` over the LP's feasible set, valid however inexact the solver was.
+
+    The solver's own optimum is only accurate to its feasibility tolerance (1e-7 by default), so it is not a proof.
+    By weak duality any multipliers ``y >= 0`` (inequalities) and ``v`` (equalities) give a true bound:
+    ``y.b_ub + v.b_eq + sum_j max_{l_j <= x_j <= u_j} r_j x_j`` with ``r = c - A_ub^T y - A_eq^T v``.
+    """
+    r = np.asarray(c, dtype=np.float64).copy()
+    total = 0.0
+    if a_ub is not None and b_ub is not None:
+        y = np.maximum(-np.asarray(res.ineqlin.marginals, dtype=np.float64), 0.0)
+        r -= a_ub.T @ y
+        total += float(np.dot(y, b_ub))
+    if a_eq is not None and b_eq is not None:
+        v = -np.asarray(res.eqlin.marginals, dtype=np.float64)
+        r -= a_eq.T @ v
+        total += float(np.dot(v, b_eq))
+    lo = np.array([bd[0] for bd in bounds_var], dtype=np.float64)
+    hi = np.array([bd[1] for bd in bounds_var], dtype=np.float64)
+    return total + float(np.sum(np.maximum(r * lo, r * hi)))
 
 
 def crown_dead_neurons(
@@ -213,7 +246,7 @@ def crown_dead_neurons(
                 c_obj[last_off : last_off + dims[k]] = -np.asarray(w[i], dtype=np.float64)
                 res = linprog_fn(c_obj, A_ub=A_ub, b_ub=b_ub, A_eq=A_eq, b_eq=b_eq, bounds=bounds_var, method="highs")
                 if res.success:
-                    lp_hi = -float(res.fun) + float(b[i])
+                    lp_hi = _dual_upper_bound(-c_obj, A_ub, b_ub, A_eq, b_eq, bounds_var, res) + float(b[i])
                     if lp_hi < z_hi[i]:
                         z_hi[i] = lp_hi
 
