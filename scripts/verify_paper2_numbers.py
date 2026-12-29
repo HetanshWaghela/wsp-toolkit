@@ -97,7 +97,11 @@ PLAIN_TO_TASK_ID = {
     "Loop Repair (Var. 4)": "TR02-LOOP-004",
     "Pendulum Control": "TR02-CTRL-003",
     "CartPole Control": "TR02-CTRL-004",
+    "Backdoor Detection": "TR01-BKD-001",
     "Backdoor Localization": "TR01-BKD-002",
+    "Paired Trap (Var. 2)": "TR03-PAIR-002",
+    "Paired Trap (Var. 3)": "TR03-PAIR-003",
+    "Skill Grafting": "TR04-GRAFT-001",
 }
 
 BANNED_WORDS = [
@@ -553,6 +557,7 @@ def check_main_tables(
                 continue
             task = resolve_task_id(cells[0])
             if not task:
+                mismatches.append(f"unknown task name {clean_latex_text(cells[0])!r}")
                 continue
             mod = short_model(clean_latex_text(cells[1]))
             for ai, arm in enumerate(ARMS):
@@ -585,7 +590,10 @@ def check_main_tables(
             name = clean_latex_text(cells[0])
             haiku = "(Haiku)" in name
             task = "TR02-LOOP" if haiku else resolve_task_id(cells[0])
-            if len(cells) < 1 + len(ARMS) or not task:
+            if len(cells) < 1 + len(ARMS):
+                continue
+            if not task:
+                mismatches.append(f"unknown task name {name!r}")
                 continue
             for arm, cell in zip(ARMS, cells[1:]):
                 val = parse_float(cell)
@@ -622,6 +630,7 @@ def check_main_tables(
                 continue
             task = resolve_task_id(cells[1])
             if not task:
+                mismatches.append(f"unknown task name {clean_latex_text(cells[1])!r}")
                 continue
             mod = "Haiku 5.5" if "Haiku" in cells[1] else "Sonnet 5.5"
             arm = clean_latex_text(cells[2])
